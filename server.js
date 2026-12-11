@@ -15,6 +15,9 @@ const QuizResult = require('./models/QuizResult');
 // Middleware
 const { verifyToken, authorizeRole } = require('./middleware/auth');
 
+// Services
+const { notifyStudentsOfApprovedDrive } = require('./services/emailService');
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecretplacementtoken123';
@@ -532,15 +535,24 @@ app.put('/api/company/drives/:id', verifyToken, authorizeRole(['company']), asyn
   }
 });
 
+// Helper to delete a drive along with its associated quiz and results
+async function deleteDriveAndRelatedData(filter) {
+  const drive = await Drive.findOneAndDelete(filter);
+  if (!drive) return null;
+
+  await Promise.all([
+    Quiz.deleteOne({ drive: drive._id }),
+    QuizResult.deleteMany({ drive: drive._id })
+  ]);
+
+  return drive;
+}
+
 // Delete placement drive
 app.delete('/api/company/drives/:id', verifyToken, authorizeRole(['company']), async (req, res) => {
   try {
-    const drive = await Drive.findOneAndDelete({ _id: req.params.id, company: req.user.id });
+    const drive = await deleteDriveAndRelatedData({ _id: req.params.id, company: req.user.id });
     if (!drive) return res.status(404).json({ message: 'Drive not found or unauthorized.' });
-
-    // Clean up related quizzes and results
-    await Quiz.deleteOne({ drive: drive._id });
-    await QuizResult.deleteMany({ drive: drive._id });
 
     res.json({ message: 'Placement drive and associated test metrics deleted.' });
   } catch (error) {
@@ -685,9 +697,37 @@ app.post('/api/admin/drives/:id/approve', verifyToken, authorizeRole(['admin']),
     const drive = await Drive.findById(req.params.id);
     if (!drive) return res.status(404).json({ message: 'Drive not found.' });
 
+    const shouldNotify = !drive.notificationSent;
     drive.status = 'Approved';
     await drive.save();
-    res.json({ message: 'Drive approved successfully.', drive });
+
+    let emailNotification = {
+      skipped: true,
+      skippedReason: 'Notifications already sent for this drive.'
+    };
+
+    if (shouldNotify) {
+      try {
+        const students = await Student.find({}, 'name email branch cgpa');
+        const appUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+        emailNotification = await notifyStudentsOfApprovedDrive(drive, students, { appUrl });
+
+        if (emailNotification.mode === 'smtp' && emailNotification.sentCount > 0) {
+          drive.notificationSent = true;
+          drive.notifiedAt = new Date();
+          await drive.save();
+        }
+      } catch (emailError) {
+        console.error('EMAIL NOTIFICATION ERROR:', emailError);
+        emailNotification = {
+          sentCount: 0,
+          failedCount: 0,
+          error: emailError.message
+        };
+      }
+    }
+
+    res.json({ message: 'Drive approved successfully.', drive, emailNotification });
   } catch (error) {
     res.status(500).json({ message: 'Server error.', error: error.message });
   }
@@ -702,6 +742,22 @@ app.post('/api/admin/drives/:id/reject', verifyToken, authorizeRole(['admin']), 
     drive.status = 'Rejected';
     await drive.save();
     res.json({ message: 'Drive rejected successfully.', drive });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error.', error: error.message });
+  }
+});
+
+// Delete Drive (Admin)
+app.delete('/api/admin/drives/:id', verifyToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: 'Drive not found.' });
+    }
+
+    const drive = await deleteDriveAndRelatedData({ _id: req.params.id });
+    if (!drive) return res.status(404).json({ message: 'Drive not found.' });
+
+    res.json({ message: 'Placement drive and associated test metrics deleted.' });
   } catch (error) {
     res.status(500).json({ message: 'Server error.', error: error.message });
   }

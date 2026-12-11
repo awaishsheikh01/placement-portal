@@ -327,7 +327,10 @@
             </div>`;
         } else if (drive.status === 'Approved') {
           statusBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">Approved</span>`;
-          actionHtml = `<span class="text-xs text-emerald-405 font-medium flex items-center gap-1"><i data-lucide="check-circle" class="w-4 h-4"></i> Published & Live</span>`;
+          const notifiedLabel = drive.notificationSent
+            ? `<span class="text-[11px] text-indigo-400 font-medium flex items-center gap-1"><i data-lucide="mail-check" class="w-3.5 h-3.5"></i> Students Notified</span>`
+            : `<button onclick="approveDrive('${drive._id}')" class="px-3 py-1.5 bg-indigo-500/10 border border-indigo-500/20 hover:border-indigo-500/50 text-indigo-400 text-xs font-bold rounded-lg transition-all flex items-center gap-1"><i data-lucide="mail" class="w-3.5 h-3.5"></i> Notify Students</button>`;
+          actionHtml = `<div class="flex items-center gap-3">${notifiedLabel}<span class="text-xs text-emerald-405 font-medium flex items-center gap-1"><i data-lucide="check-circle" class="w-4 h-4"></i> Published & Live</span></div>`;
         } else {
           statusBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/10 border border-red-500/20 text-red-400">Rejected</span>`;
           actionHtml = `<span class="text-xs text-red-405 font-medium flex items-center gap-1"><i data-lucide="x-circle" class="w-4 h-4"></i> Validation Failed</span>`;
@@ -336,6 +339,11 @@
         if (drive.isClosed) {
           statusBadge = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-500">Campaign Closed</span>`;
         }
+
+        const deleteBtn = `
+          <button onclick="deleteDrive('${drive._id}')" class="px-3 py-1.5 bg-red-950/20 border border-red-500/20 hover:border-red-500/50 text-red-400 text-xs font-bold rounded-lg transition-all flex items-center gap-1">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete
+          </button>`;
 
         return `
           <div class="glass-panel p-5 rounded-2xl space-y-4 ${drive.status === 'Pending' ? 'border-l-4 border-l-amber-500 bg-amber-500/[0.02]' : ''}">
@@ -354,9 +362,12 @@
               <div><span class="text-slate-450 block uppercase text-[8px] font-bold">Deadline</span><strong>${deadlineFormatted}</strong></div>
             </div>
 
-            <div class="flex items-center justify-between pt-2 border-t border-white/5">
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
               <span class="text-xs text-slate-450 font-medium">${drive.applicants.length} applied candidate${drive.applicants.length !== 1 ? 's' : ''}</span>
-              ${actionHtml}
+              <div class="flex flex-wrap items-center gap-2">
+                ${actionHtml}
+                ${deleteBtn}
+              </div>
             </div>
           </div>`;
       }).join('');
@@ -370,12 +381,25 @@
           method: 'POST',
           headers: getHeaders()
         });
+        const data = await response.json().catch(() => ({}));
         if (response.ok) {
-          showToast('Drive approved and published.', 'success');
+          const emailInfo = data.emailNotification;
+          if (emailInfo && emailInfo.error) {
+            showToast('Drive approved, but student email notifications failed.', 'error');
+          } else if (emailInfo && emailInfo.sentCount > 0) {
+            const suffix = emailInfo.mode === 'mock' ? ' (simulated; configure SMTP in .env for live emails)' : '';
+            showToast(`Drive approved! Email notification sent to ${emailInfo.sentCount} student(s)${suffix}.`, 'success');
+          } else if (emailInfo && emailInfo.failedCount > 0 && emailInfo.sentCount === 0) {
+            showToast('Drive approved, but email notifications failed to deliver.', 'error');
+          } else if (emailInfo && emailInfo.totalStudents === 0) {
+            showToast('Drive approved and published. No registered students to notify.', 'success');
+          } else {
+            showToast('Drive approved and published.', 'success');
+          }
           fetchDrives();
           fetchStats();
         } else {
-          showToast('Approval action failed.', 'error');
+          showToast(data.message || 'Approval action failed.', 'error');
         }
       } catch (err) {
         showToast('Connection failed.', 'error');
@@ -395,6 +419,27 @@
           fetchStats();
         } else {
           showToast('Rejection action failed.', 'error');
+        }
+      } catch (err) {
+        showToast('Connection failed.', 'error');
+      }
+    }
+
+    // Delete drive
+    async function deleteDrive(driveId) {
+      if (!confirm('This will permanently delete the placement drive, its screening quiz, and all applicant results. Proceed?')) return;
+      try {
+        const response = await fetch(`/api/admin/drives/${driveId}`, {
+          method: 'DELETE',
+          headers: getHeaders()
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok) {
+          showToast(data.message || 'Placement drive deleted.', 'success');
+          fetchDrives();
+          fetchStats();
+        } else {
+          showToast(data.message || 'Delete operation failed.', 'error');
         }
       } catch (err) {
         showToast('Connection failed.', 'error');

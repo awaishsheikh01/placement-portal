@@ -67,7 +67,15 @@ const DriveSchema = new mongoose.Schema({
       enum: ['Applied', 'Shortlisted', 'Rejected'],
       default: 'Applied'
     }
-  }]
+  }],
+  notificationSent: {
+    type: Boolean,
+    default: false
+  },
+  notifiedAt: {
+    type: Date,
+    default: null
+  }
 }, { timestamps: true });
 
 module.exports = mongoose.model('Drive', DriveSchema);
