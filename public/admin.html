@@ -87,12 +87,15 @@
       
       <!-- Left: Drive Approval Module (7 cols) -->
       <section class="lg:col-span-7 space-y-4">
-        <div class="flex items-center justify-between border-b border-white/5 pb-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2">
           <h2 class="text-lg font-black text-white flex items-center gap-2">
             <i data-lucide="shield-alert" class="w-5 h-5 text-amber-500"></i>
             Drive Approval System
           </h2>
-          <span id="pending-badge-count" class="px-2 py-0.5 text-[10px] font-bold bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-full">0 Pending Approval</span>
+          <div class="flex items-center gap-2">
+            <span id="email-status-badge" class="px-2 py-0.5 text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-400 rounded-full">Checking Email...</span>
+            <span id="pending-badge-count" class="px-2 py-0.5 text-[10px] font-bold bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-full">0 Pending Approval</span>
+          </div>
         </div>
 
         <div id="drives-list" class="space-y-4">
@@ -223,6 +226,7 @@
       fetchStats();
       fetchDrives();
       fetchUsers();
+      fetchEmailStatus();
     });
 
     function logout() {
@@ -374,6 +378,34 @@
       lucide.createIcons();
     }
 
+    // Fetch SMTP / Email notification status
+    async function fetchEmailStatus() {
+      const badge = document.getElementById('email-status-badge');
+      if (!badge) return;
+      try {
+        const response = await fetch('/api/admin/email-status', { headers: getHeaders() });
+        if (!response.ok) throw new Error('Status check failed.');
+        const status = await response.json();
+
+        if (!status.configured) {
+          badge.className = 'px-2 py-0.5 text-[10px] font-bold bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-full';
+          badge.textContent = 'Email: SMTP Not Configured';
+          badge.title = status.reason || 'Configure SMTP env vars to send real emails.';
+        } else if (status.verified) {
+          badge.className = 'px-2 py-0.5 text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-full';
+          badge.textContent = `Email: SMTP Ready (${status.user})`;
+          badge.title = `Connected to ${status.host || 'SMTP'}`;
+        } else {
+          badge.className = 'px-2 py-0.5 text-[10px] font-bold bg-red-500/10 border border-red-500/30 text-red-400 rounded-full';
+          badge.textContent = 'Email: SMTP Auth Failed';
+          badge.title = status.reason || 'SMTP verification failed.';
+        }
+      } catch (err) {
+        badge.className = 'px-2 py-0.5 text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-400 rounded-full';
+        badge.textContent = 'Email: Unknown';
+      }
+    }
+
     // Approve drive
     async function approveDrive(driveId) {
       try {
@@ -384,13 +416,17 @@
         const data = await response.json().catch(() => ({}));
         if (response.ok) {
           const emailInfo = data.emailNotification;
+          const firstFailure = emailInfo && Array.isArray(emailInfo.failures) && emailInfo.failures[0]
+            ? emailInfo.failures[0].error
+            : null;
           if (emailInfo && emailInfo.error) {
-            showToast('Drive approved, but student email notifications failed.', 'error');
+            showToast(`Drive approved, but student email notifications failed: ${emailInfo.error}`, 'error');
+          } else if (emailInfo && emailInfo.sentCount > 0 && emailInfo.mode === 'mock') {
+            showToast(`Drive approved, but NO real email was sent — SMTP env vars are not set on the server (${emailInfo.sentCount} simulated).`, 'error');
           } else if (emailInfo && emailInfo.sentCount > 0) {
-            const suffix = emailInfo.mode === 'mock' ? ' (simulated; configure SMTP in .env for live emails)' : '';
-            showToast(`Drive approved! Email notification sent to ${emailInfo.sentCount} student(s)${suffix}.`, 'success');
+            showToast(`Drive approved! Email notification sent to ${emailInfo.sentCount} student(s).`, 'success');
           } else if (emailInfo && emailInfo.failedCount > 0 && emailInfo.sentCount === 0) {
-            showToast('Drive approved, but email notifications failed to deliver.', 'error');
+            showToast(`Drive approved, but email delivery failed${firstFailure ? `: ${firstFailure}` : '.'}`, 'error');
           } else if (emailInfo && emailInfo.totalStudents === 0) {
             showToast('Drive approved and published. No registered students to notify.', 'success');
           } else {

@@ -2,6 +2,8 @@ const assert = require('assert');
 const Drive = require('./models/Drive');
 const {
   escapeHtml,
+  getSmtpConfig,
+  getEmailStatus,
   buildDriveNotificationEmail,
   notifyStudentsOfApprovedDrive
 } = require('./services/emailService');
@@ -110,6 +112,32 @@ async function runTests() {
   assert.strictEqual(partialRes.failures[0].email, 'fail@example.com');
   assert.strictEqual(closed, true);
   console.log('✓ Partial failure handling and transporter cleanup verified.');
+
+  // 6. SMTP config normalization & status check
+  process.env.SMTP_USER = ' "demo@gmail.com" ';
+  process.env.SMTP_PASS = 'abcd efgh ijkl mnop';
+  delete process.env.SMTP_HOST;
+  delete process.env.SMTP_SERVICE;
+  try {
+    const cfg = getSmtpConfig();
+    assert.strictEqual(cfg.user, 'demo@gmail.com');
+    assert.strictEqual(cfg.service, 'gmail');
+    assert.strictEqual(cfg.pass, 'abcdefghijklmnop');
+    assert.strictEqual(cfg.configured, true);
+
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    const unconfiguredStatus = await getEmailStatus();
+    assert.strictEqual(unconfiguredStatus.configured, false);
+    assert.strictEqual(unconfiguredStatus.mode, 'mock');
+    console.log('✓ SMTP config normalization and status check verified.');
+  } finally {
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    Object.entries(originalEnv).forEach(([k, v]) => {
+      if (v !== undefined) process.env[k] = v;
+    });
+  }
 
   console.log('\nAll email notification tests passed!');
 }

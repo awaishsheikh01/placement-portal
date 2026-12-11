@@ -28,34 +28,62 @@ function formatDate(dateValue, includeTime = false) {
   return date.toLocaleDateString('en-US', options);
 }
 
+function cleanEnv(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+/**
+ * Resolves normalized SMTP configuration from environment variables.
+ */
+function getSmtpConfig() {
+  const host = cleanEnv(process.env.SMTP_HOST);
+  const service = cleanEnv(process.env.SMTP_SERVICE);
+  const user = cleanEnv(process.env.SMTP_USER);
+  let pass = cleanEnv(process.env.SMTP_PASS);
+  const port = parseInt(cleanEnv(process.env.SMTP_PORT), 10) || 587;
+  const secureEnv = cleanEnv(process.env.SMTP_SECURE);
+  const secure = secureEnv ? secureEnv === 'true' : port === 465;
+
+  const resolvedService = !host && !service && /@gmail\.com$/i.test(user) ? 'gmail' : service;
+  const isGmail = resolvedService.toLowerCase() === 'gmail' || host.toLowerCase().includes('gmail');
+  if (isGmail && pass && /^[a-z\s]+$/i.test(pass)) {
+    // Google displays 16-char App Passwords in 4-character space-separated groups
+    pass = pass.replace(/\s+/g, '');
+  }
+
+  return {
+    host,
+    service: resolvedService,
+    port,
+    secure,
+    user,
+    pass,
+    configured: Boolean(user && pass && (host || resolvedService))
+  };
+}
+
 /**
  * Creates a Nodemailer transporter from environment configuration, falling back
  * to a local JSON transport when SMTP credentials are not configured.
  */
 function createTransporter() {
-  const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_SERVICE, SMTP_USER, SMTP_PASS } = process.env;
+  const cfg = getSmtpConfig();
 
-  if (SMTP_USER && SMTP_PASS && (SMTP_HOST || SMTP_SERVICE)) {
-    const port = parseInt(SMTP_PORT, 10) || 587;
-    const secure = SMTP_SECURE ? SMTP_SECURE === 'true' : port === 465;
+  if (cfg.configured) {
+    const baseOptions = {
+      pool: true,
+      maxConnections: 1,
+      maxMessages: 100,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+      auth: { user: cfg.user, pass: cfg.pass }
+    };
 
-    const transportConfig = SMTP_HOST
-      ? {
-          host: SMTP_HOST,
-          port,
-          secure,
-          pool: true,
-          maxConnections: 5,
-          maxMessages: 100,
-          auth: { user: SMTP_USER, pass: SMTP_PASS }
-        }
-      : {
-          service: SMTP_SERVICE,
-          pool: true,
-          maxConnections: 5,
-          maxMessages: 100,
-          auth: { user: SMTP_USER, pass: SMTP_PASS }
-        };
+    const transportConfig = cfg.host
+      ? { ...baseOptions, host: cfg.host, port: cfg.port, secure: cfg.secure }
+      : { ...baseOptions, service: cfg.service };
 
     return {
       transporter: nodemailer.createTransport(transportConfig),
@@ -70,12 +98,54 @@ function createTransporter() {
 }
 
 /**
+ * Checks whether SMTP is configured and verifies connectivity/authentication.
+ */
+async function getEmailStatus() {
+  const cfg = getSmtpConfig();
+  if (!cfg.configured) {
+    return {
+      configured: false,
+      mode: 'mock',
+      verified: false,
+      reason: 'SMTP_USER, SMTP_PASS, and SMTP_HOST (or SMTP_SERVICE) are not set in environment variables.'
+    };
+  }
+
+  const { transporter } = createTransporter();
+  try {
+    await transporter.verify();
+    return {
+      configured: true,
+      mode: 'smtp',
+      verified: true,
+      host: cfg.host || cfg.service,
+      port: cfg.host ? cfg.port : undefined,
+      user: cfg.user
+    };
+  } catch (error) {
+    return {
+      configured: true,
+      mode: 'smtp',
+      verified: false,
+      host: cfg.host || cfg.service,
+      port: cfg.host ? cfg.port : undefined,
+      user: cfg.user,
+      reason: error.message
+    };
+  } finally {
+    if (typeof transporter.close === 'function') {
+      transporter.close();
+    }
+  }
+}
+
+/**
  * Builds the email subject, plain-text body, and HTML body for an approved drive.
  */
 function buildDriveNotificationEmail(drive, student, appUrl) {
-  const portalBase = (appUrl || process.env.APP_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
+  const portalBase = (appUrl || cleanEnv(process.env.APP_URL) || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
   const studentPortalUrl = `${portalBase}/student.html`;
-  const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'PDMS Placement Cell <noreply@pdms.local>';
+  const fromAddress = cleanEnv(process.env.SMTP_FROM) || cleanEnv(process.env.SMTP_USER) || 'PDMS Placement Cell <noreply@pdms.local>';
 
   const branches = Array.isArray(drive.eligibleBranches) && drive.eligibleBranches.length > 0
     ? drive.eligibleBranches.join(', ')
@@ -258,6 +328,8 @@ async function notifyStudentsOfApprovedDrive(drive, students, options = {}) {
 
 module.exports = {
   escapeHtml,
+  getSmtpConfig,
+  getEmailStatus,
   createTransporter,
   buildDriveNotificationEmail,
   notifyStudentsOfApprovedDrive

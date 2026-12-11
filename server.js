@@ -16,7 +16,7 @@ const QuizResult = require('./models/QuizResult');
 const { verifyToken, authorizeRole } = require('./middleware/auth');
 
 // Services
-const { notifyStudentsOfApprovedDrive } = require('./services/emailService');
+const { notifyStudentsOfApprovedDrive, getEmailStatus } = require('./services/emailService');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -758,6 +758,16 @@ app.delete('/api/admin/drives/:id', verifyToken, authorizeRole(['admin']), async
     if (!drive) return res.status(404).json({ message: 'Drive not found.' });
 
     res.json({ message: 'Placement drive and associated test metrics deleted.' });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error.', error: error.message });
+  }
+});
+
+// Check Email / SMTP Delivery Status (Admin)
+app.get('/api/admin/email-status', verifyToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const status = await getEmailStatus();
+    res.json(status);
   } catch (error) {
     res.status(500).json({ message: 'Server error.', error: error.message });
   }
